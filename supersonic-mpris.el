@@ -243,33 +243,42 @@ sending PropertiesChanged itself."
     (setq supersonic-mpris--playback-status status)
     (supersonic-mpris--set-player-property "PlaybackStatus" status)))
 
+(defvar supersonic-mpris--syncs 0
+  "Syncs started so far, to drop all but the last one's answers.")
+
 (aio-defun
  supersonic-mpris--sync ()
  "Pull the active backend's current track and play state and announce them.
 On both `supersonic-playback-track-change-hook' and
 `supersonic-playback-state-change-hook', which carry no payload.  One
 handler for both, since a track change can flip Playing/Paused too
-\(mpv unpauses itself as it loads a fresh queue)."
+\(mpv unpauses itself as it loads a fresh queue).
+The sync a burst of these starts last is the one announced: the
+answers of the ones before it describe a state already gone, and
+writing them put back -- a queue put back unpauses for a moment, and
+the bar said Playing, and the media key paused instead of resumed,
+after the pause had been announced."
  (if (supersonic-playback-live-p)
-     (let* ((id-promise (supersonic-playback-status 'track-id))
-            (paused-promise (supersonic-playback-status 'paused))
-            (id (aio-await id-promise))
-            (paused (aio-await paused-promise)))
-       (supersonic-mpris--set-playback-status
-        (if paused
-            "Paused"
-          "Playing"))
-       (supersonic-mpris--update-position-timer (not paused))
-       (unless (equal id supersonic-mpris--track-id)
-         (setq supersonic-mpris--track-id id)
-         (setq supersonic-mpris--track-song nil)
-         (setq supersonic-mpris--art-file nil)
-         (supersonic-mpris--announce-position 0)
-         (supersonic-mpris--announce-metadata)
-         (when id
-           ;; Defer off whatever called us -- for the mpv backend, its own
-           ;; IPC process filter -- so a slow HTTP request never blocks it.
-           (run-at-time 0 nil #'supersonic-mpris--fetch-song id))))
+     (let* ((sync (setq supersonic-mpris--syncs (1+ supersonic-mpris--syncs)))
+            (id (aio-await (supersonic-playback-status 'track-id)))
+            (paused (aio-await (supersonic-playback-status 'paused))))
+       (when (= sync supersonic-mpris--syncs)
+         (supersonic-mpris--set-playback-status
+          (if paused
+              "Paused"
+            "Playing"))
+         (supersonic-mpris--update-position-timer (not paused))
+         (unless (equal id supersonic-mpris--track-id)
+           (setq supersonic-mpris--track-id id)
+           (setq supersonic-mpris--track-song nil)
+           (setq supersonic-mpris--art-file nil)
+           (supersonic-mpris--announce-position 0)
+           (supersonic-mpris--announce-metadata)
+           (when id
+             ;; Defer off whatever called us -- for the mpv backend, its own
+             ;; IPC process filter -- so a slow HTTP request never blocks it.
+             (run-at-time 0 nil #'supersonic-mpris--fetch-song id)))))
+   (setq supersonic-mpris--syncs (1+ supersonic-mpris--syncs))
    (supersonic-mpris--set-playback-status "Stopped")
    (supersonic-mpris--update-position-timer nil)
    (when supersonic-mpris--track-id
